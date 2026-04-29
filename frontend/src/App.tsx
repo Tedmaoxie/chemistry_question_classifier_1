@@ -54,8 +54,7 @@ const ModelResultAccordion = React.memo(({
     onRetry,
     questionId,
     expanded: expandedProp,
-    onExpandedChange,
-    disableAutoExpand = false
+    onExpandedChange
 }: { 
     modelLabel: string, 
     displayName: string, 
@@ -66,8 +65,7 @@ const ModelResultAccordion = React.memo(({
     onRetry?: (questionId: string, modelLabel: string) => void,
     questionId: string,
     expanded?: boolean,
-    onExpandedChange?: (id: string, isExpanded: boolean) => void,
-    disableAutoExpand?: boolean
+    onExpandedChange?: (id: string, isExpanded: boolean) => void
 }) => {
     const [localExpanded, setLocalExpanded] = useState(false);
     const isControlled = expandedProp !== undefined;
@@ -78,8 +76,6 @@ const ModelResultAccordion = React.memo(({
     const [downloading, setDownloading] = useState(false);
 
     useEffect(() => {
-        if (disableAutoExpand) return; // 导出时禁用自动展开，防止无限更新循环
-
         const status = statusInfo?.status;
         // 状态从未完成变为处理中或完成时，自动展开
         if (status !== prevStatus.current) {
@@ -92,12 +88,10 @@ const ModelResultAccordion = React.memo(({
             }
             prevStatus.current = status;
         }
-    }, [statusInfo?.status, expanded, isControlled, onExpandedChange, id, disableAutoExpand]);
+    }, [statusInfo?.status, expanded, isControlled, onExpandedChange, id]);
 
     // 如果被高亮，自动展开
     useEffect(() => {
-        if (disableAutoExpand) return; // 导出时禁用自动展开
-
         if (highlighted && !expanded) {
             if (isControlled) {
                 onExpandedChange?.(id, true);
@@ -105,7 +99,7 @@ const ModelResultAccordion = React.memo(({
                 setLocalExpanded(true);
             }
         }
-    }, [highlighted, expanded, isControlled, onExpandedChange, id, disableAutoExpand]);
+    }, [highlighted, expanded, isControlled, onExpandedChange, id]);
 
     const handleChange = (_event: React.SyntheticEvent, isExpanded: boolean) => {
         if (isControlled) {
@@ -163,19 +157,20 @@ const ModelResultAccordion = React.memo(({
         setDownloading(true);
         try {
             const canvas = await html2canvas(reportRef.current, {
-                scale: 1.5, // 降低一点 Scale
+                scale: 1.5,
                 useCORS: true,
                 logging: false,
                 backgroundColor: '#ffffff',
                 ignoreElements: (element) => element.classList.contains('no-print')
             });
-            const imgData = canvas.toDataURL('image/jpeg', 0.8); // 使用 JPEG 压缩
-            const pdf = new jsPDF({
-                orientation: 'p',
-                unit: 'mm',
-                format: 'a4',
-                compress: true // 开启 PDF 内部压缩
-            });
+            
+            if (canvas.width === 0 || canvas.height === 0) {
+                setDownloading(false);
+                return;
+            }
+
+            const imgData = canvas.toDataURL('image/jpeg', 0.9);
+            const pdf = new jsPDF('p', 'mm', 'a4');
             const pdfWidth = pdf.internal.pageSize.getWidth();
             const pdfHeight = pdf.internal.pageSize.getHeight();
             const imgWidth = pdfWidth;
@@ -185,10 +180,10 @@ const ModelResultAccordion = React.memo(({
             let position = 0;
 
             if (heightLeft <= pdfHeight) {
-                pdf.addImage(imgData, 'JPEG', 0, 0, imgWidth, imgHeight, undefined, 'FAST');
+                pdf.addImage(imgData, 'JPEG', 0, 0, imgWidth, imgHeight);
             } else {
                 while (heightLeft > 0) {
-                    pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight, undefined, 'FAST');
+                    pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight);
                     heightLeft -= pdfHeight;
                     position -= pdfHeight;
                     if (heightLeft > 0) {
@@ -197,6 +192,10 @@ const ModelResultAccordion = React.memo(({
                 }
             }
             pdf.save(`${questionId || 'report'}_详细报告.pdf`);
+            
+            // 清理内存
+            canvas.width = 0;
+            canvas.height = 0;
         } catch (error) {
             console.error('PDF generation failed', error);
         } finally {
@@ -1030,12 +1029,14 @@ function App() {
           // Note: If table is scrollable, we might need to handle height. 
           // For now, we capture the visible part or the whole table element if possible.
           const canvas = await html2canvas(input, {
-              scale: 2, // Improve quality
+              scale: 1.5, // Improve quality but avoid memory issue
               useCORS: true,
               logging: false
           });
           
-          const imgData = canvas.toDataURL('image/png');
+          if (canvas.width === 0 || canvas.height === 0) return;
+
+          const imgData = canvas.toDataURL('image/jpeg', 0.9);
           const pdf = new jsPDF('p', 'mm', 'a4');
           const pdfWidth = pdf.internal.pageSize.getWidth();
           const pdfHeight = pdf.internal.pageSize.getHeight();
@@ -1049,11 +1050,11 @@ function App() {
           // If image is taller than page, we can slice it.
           
           if (heightLeft <= pdfHeight) {
-              pdf.addImage(imgData, 'PNG', 0, 0, imgWidth, imgHeight);
+              pdf.addImage(imgData, 'JPEG', 0, 0, imgWidth, imgHeight);
           } else {
              // Multi-page logic (simplified)
              while (heightLeft > 0) {
-                 pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+                 pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight);
                  heightLeft -= pdfHeight;
                  position -= pdfHeight;
                  if (heightLeft > 0) {
@@ -1061,6 +1062,10 @@ function App() {
                  }
              }
           }
+
+          // 清理内存
+          canvas.width = 0;
+          canvas.height = 0;
 
           pdf.save("difficulty_summary.pdf");
       } catch (err) {
@@ -1133,12 +1138,7 @@ function App() {
               questionListRef.current.style.overflowY = 'visible';
           }
 
-          const pdf = new jsPDF({
-              orientation: 'p',
-              unit: 'mm',
-              format: 'a4',
-              compress: true
-          });
+          const pdf = new jsPDF('p', 'mm', 'a4');
           const pdfWidth = pdf.internal.pageSize.getWidth();
           const pdfHeight = pdf.internal.pageSize.getHeight();
           let cursorY = 0;
@@ -1173,27 +1173,53 @@ function App() {
                       // 给 UI 线程喘息机会
                       await new Promise(resolve => setTimeout(resolve, 50));
 
-                      const canvas = await html2canvas(element, {
-                          scale: 1.2, // 进一步降低 Scale 提升性能和减少内存占用
-                          useCORS: true,
-                          logging: false,
-                          backgroundColor: '#ffffff'
-                      });
+                      try {
+                          const canvas = await html2canvas(element, {
+                              scale: 1.2, // 降低Scale避免大批量时内存溢出
+                              useCORS: true,
+                              logging: false,
+                              backgroundColor: '#ffffff'
+                          });
 
-                      const imgData = canvas.toDataURL('image/jpeg', 0.75); // 使用 JPEG 压缩并设置 75% 质量
-                      const imgWidth = pdfWidth - 2 * margin;
-                      const imgHeight = (canvas.height * imgWidth) / canvas.width;
+                          if (canvas.width > 0 && canvas.height > 0) {
+                              const imgData = canvas.toDataURL('image/jpeg', 0.9); // 使用 JPEG 进一步减少内存
+                              const imgWidth = pdfWidth - 2 * margin;
+                              const imgHeight = (canvas.height * imgWidth) / canvas.width;
 
-                      // 检查是否需要分页
-                      if (cursorY + imgHeight > pdfHeight - margin) {
-                          pdf.addPage();
-                          cursorY = margin;
-                      } else if (cursorY === 0) {
-                          cursorY = margin;
+                              // 检查是否需要分页
+                              if (cursorY + imgHeight > pdfHeight - margin) {
+                                  pdf.addPage();
+                                  cursorY = margin;
+                              } else if (cursorY === 0) {
+                                  cursorY = margin;
+                              }
+
+                              // 处理超长图片分页
+                              if (imgHeight > pdfHeight - 2 * margin) {
+                                  let heightLeft = imgHeight;
+                                  let position = cursorY;
+                                  while (heightLeft > 0) {
+                                      pdf.addImage(imgData, 'JPEG', margin, position, imgWidth, imgHeight);
+                                      heightLeft -= (pdfHeight - margin * 2);
+                                      if (heightLeft > 0) {
+                                          pdf.addPage();
+                                          position -= (pdfHeight - margin * 2);
+                                          cursorY = margin;
+                                      }
+                                  }
+                                  cursorY = position + imgHeight + 5;
+                              } else {
+                                  pdf.addImage(imgData, 'JPEG', margin, cursorY, imgWidth, imgHeight);
+                                  cursorY += imgHeight + 5;
+                              }
+
+                              // 手动释放 canvas 内存
+                              canvas.width = 0;
+                              canvas.height = 0;
+                          }
+                      } catch (innerError) {
+                          console.error(`Failed to export question ${q.id}`, innerError);
                       }
-
-                      pdf.addImage(imgData, 'JPEG', margin, cursorY, imgWidth, imgHeight, undefined, 'FAST');
-                      cursorY += imgHeight + 5;
                   }
               }
 
@@ -1302,7 +1328,7 @@ function App() {
       <Container maxWidth="xl">
         <Box sx={{ my: 4 }}>
           <Typography variant="h4" component="h1" gutterBottom align="center" sx={{ fontWeight: 'bold', color: 'primary.main', mb: 1 }}>
-            高中化学试题深度标定与学情诊断系统（网页版）
+            高中化学试题深度标定与学情诊断系统（网络版）
           </Typography>
           <Typography variant="subtitle1" align="center" color="text.secondary" sx={{ mb: 4 }}>
             基于 DeepSeek / 豆包 / 通义千问 / Kimi / 智谱等多模型协同分析
@@ -1721,8 +1747,7 @@ function App() {
                                                     questionId={q.id}
                                                     expanded={expandedAccordions[elementId]}
                                                     onExpandedChange={handleAccordionChange}
-                                                    disableAutoExpand={isExporting}
-                                                  />
+                                                />
                                               );
                                           })}
                                       </Box>

@@ -1640,9 +1640,9 @@ export const ScoreAnalysisView: React.FC<ScoreAnalysisViewProps> = ({ questions:
             scoreData: scoreData,
             type: 'score_analysis', // Add type for filtering
             analysisResult: tasks.reduce((acc, t) => {
-                // 按 subjectId (id) 分组
+                // 按 subjectId (id) 分组，并按 modelLabel 存储
                 if (!acc[t.id]) acc[t.id] = {};
-                acc[t.id] = t.result;
+                acc[t.id][t.modelLabel] = t.result;
                 return acc;
             }, {} as any),
             schemaVersion: 1
@@ -1695,21 +1695,41 @@ export const ScoreAnalysisView: React.FC<ScoreAnalysisViewProps> = ({ questions:
                 ? session.modelConfigs 
                 : modelConfigs;
 
-            Object.entries(session.analysisResult).forEach(([subjectId, result]) => {
-                // 使用第一个可用配置恢复
-                const config = configsToUse[0];
-                if (config) {
-                    newTasks.push({
-                        id: subjectId,
-                        modelLabel: config.label,
-                        configId: config.id,
-                        taskId: `restored-${subjectId}`,
-                        status: 'success',
-                        result: result
+            Object.entries(session.analysisResult).forEach(([subjectId, resultData]: [string, any]) => {
+                // 兼容旧版：如果 resultData 里面直接包含 markdown_report，说明是旧版本只保存了一个模型的结果
+                if (resultData && typeof resultData.markdown_report === 'string') {
+                    const config = configsToUse[0];
+                    if (config) {
+                        newTasks.push({
+                            id: subjectId,
+                            modelLabel: getModelDisplayLabel(config),
+                            configId: config.id,
+                            taskId: `restored-${subjectId}`,
+                            status: 'success',
+                            result: resultData
+                        });
+                    }
+                } else {
+                    // 新版：resultData 是一个包含多个模型结果的字典 (modelLabel -> result)
+                    Object.entries(resultData).forEach(([modelLabel, result]) => {
+                        const config = configsToUse.find(c => getModelDisplayLabel(c) === modelLabel || c.label === modelLabel) || configsToUse[0];
+                        if (config) {
+                            newTasks.push({
+                                id: subjectId,
+                                modelLabel: modelLabel,
+                                configId: config.id,
+                                taskId: `restored-${subjectId}-${modelLabel}`,
+                                status: 'success',
+                                result: result
+                            });
+                        }
                     });
                 }
             });
             setTasks(newTasks);
+            if (configsToUse.length > 0) {
+                setActiveModelTab(configsToUse[0].id);
+            }
         }
     };
     
@@ -3004,13 +3024,15 @@ export const ScoreAnalysisView: React.FC<ScoreAnalysisViewProps> = ({ questions:
 
         try {
             const canvas = await html2canvas(element, {
-                scale: 2,
+                scale: 1.5,
                 useCORS: true,
                 logging: false,
                 backgroundColor: '#ffffff'
             });
+            
+            if (canvas.width === 0 || canvas.height === 0) return;
 
-            const imgData = canvas.toDataURL('image/png');
+            const imgData = canvas.toDataURL('image/jpeg', 0.9);
             const pdf = new jsPDF({
                 orientation: 'portrait',
                 unit: 'mm',
@@ -3024,15 +3046,18 @@ export const ScoreAnalysisView: React.FC<ScoreAnalysisViewProps> = ({ questions:
             let heightLeft = imgHeight;
             let position = 0;
 
-            pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+            pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight);
             heightLeft -= pageHeight;
 
-            while (heightLeft >= 0) {
-                position = heightLeft - imgHeight;
+            while (heightLeft > 0) {
+                position -= pageHeight;
                 pdf.addPage();
-                pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+                pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight);
                 heightLeft -= pageHeight;
             }
+            
+            canvas.width = 0;
+            canvas.height = 0;
 
             pdf.save(`${title}.pdf`);
         } catch (error) {
@@ -3064,25 +3089,25 @@ export const ScoreAnalysisView: React.FC<ScoreAnalysisViewProps> = ({ questions:
         const chartsEl = document.getElementById('analysis-charts-container');
         if (chartsEl) {
             try {
-                const canvas = await html2canvas(chartsEl, { scale: 2, useCORS: true, logging: false, backgroundColor: '#ffffff' });
-                const imgData = canvas.toDataURL('image/png');
-                const imgHeight = (canvas.height * imgWidth) / canvas.width;
-                pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
-                // Add page if content overflows
-                if (imgHeight > pageHeight) {
-                    let heightLeft = imgHeight - pageHeight;
-                    let p = -pageHeight;
-                    while(heightLeft > 0) {
-                         pdf.addPage();
-                         pdf.addImage(imgData, 'PNG', 0, p, imgWidth, imgHeight);
-                         heightLeft -= pageHeight;
-                         p -= pageHeight;
+                const canvas = await html2canvas(chartsEl, { scale: 1.5, useCORS: true, logging: false, backgroundColor: '#ffffff' });
+                if (canvas.width > 0 && canvas.height > 0) {
+                    const imgData = canvas.toDataURL('image/jpeg', 0.9);
+                    const imgHeight = (canvas.height * imgWidth) / canvas.width;
+                    pdf.addImage(imgData, 'JPEG', 0, position, imgWidth, imgHeight);
+                    // Add page if content overflows
+                    if (imgHeight > pageHeight) {
+                        let heightLeft = imgHeight - pageHeight;
+                        let p = -pageHeight;
+                        while(heightLeft > 0) {
+                             pdf.addPage();
+                             pdf.addImage(imgData, 'JPEG', 0, p, imgWidth, imgHeight);
+                             heightLeft -= pageHeight;
+                             p -= pageHeight;
+                        }
                     }
-                    position = 0; // Reset for next section on new page (if exact fit) or just continue?
-                    // Actually, simple sequential addPage is safer.
                     pdf.addPage();
-                } else {
-                    pdf.addPage();
+                    canvas.width = 0;
+                    canvas.height = 0;
                 }
             } catch (e) { console.error("Chart capture failed", e); }
         }
@@ -3093,24 +3118,27 @@ export const ScoreAnalysisView: React.FC<ScoreAnalysisViewProps> = ({ questions:
         const weaknessEl = document.getElementById('weakness-cards-container');
         if (weaknessEl) {
              try {
-                const canvas = await html2canvas(weaknessEl, { scale: 2, useCORS: true, logging: false, backgroundColor: '#ffffff' });
-                const imgData = canvas.toDataURL('image/png');
-                const imgHeight = (canvas.height * imgWidth) / canvas.width;
-                
-                // New page already added above
-                pdf.addImage(imgData, 'PNG', 0, 0, imgWidth, imgHeight);
-                
-                if (imgHeight > pageHeight) {
-                    let heightLeft = imgHeight - pageHeight;
-                    let p = -pageHeight;
-                    while(heightLeft > 0) {
-                         pdf.addPage();
-                         pdf.addImage(imgData, 'PNG', 0, p, imgWidth, imgHeight);
-                         heightLeft -= pageHeight;
-                         p -= pageHeight;
+                const canvas = await html2canvas(weaknessEl, { scale: 1.5, useCORS: true, logging: false, backgroundColor: '#ffffff' });
+                if (canvas.width > 0 && canvas.height > 0) {
+                    const imgData = canvas.toDataURL('image/jpeg', 0.9);
+                    const imgHeight = (canvas.height * imgWidth) / canvas.width;
+                    
+                    pdf.addImage(imgData, 'JPEG', 0, 0, imgWidth, imgHeight);
+                    
+                    if (imgHeight > pageHeight) {
+                        let heightLeft = imgHeight - pageHeight;
+                        let p = -pageHeight;
+                        while(heightLeft > 0) {
+                             pdf.addPage();
+                             pdf.addImage(imgData, 'JPEG', 0, p, imgWidth, imgHeight);
+                             heightLeft -= pageHeight;
+                             p -= pageHeight;
+                        }
                     }
+                    pdf.addPage();
+                    canvas.width = 0;
+                    canvas.height = 0;
                 }
-                pdf.addPage();
             } catch (e) { console.error("Weakness capture failed", e); }
         }
         setExportProgressText('2/3');
@@ -3120,21 +3148,25 @@ export const ScoreAnalysisView: React.FC<ScoreAnalysisViewProps> = ({ questions:
         const reportEl = document.getElementById('smart-analysis-report-container');
         if (reportEl) {
              try {
-                const canvas = await html2canvas(reportEl, { scale: 2, useCORS: true, logging: false, backgroundColor: '#ffffff' });
-                const imgData = canvas.toDataURL('image/png');
-                const imgHeight = (canvas.height * imgWidth) / canvas.width;
-                
-                pdf.addImage(imgData, 'PNG', 0, 0, imgWidth, imgHeight);
-                
-                if (imgHeight > pageHeight) {
-                    let heightLeft = imgHeight - pageHeight;
-                    let p = -pageHeight;
-                    while(heightLeft > 0) {
-                         pdf.addPage();
-                         pdf.addImage(imgData, 'PNG', 0, p, imgWidth, imgHeight);
-                         heightLeft -= pageHeight;
-                         p -= pageHeight;
+                const canvas = await html2canvas(reportEl, { scale: 1.5, useCORS: true, logging: false, backgroundColor: '#ffffff' });
+                if (canvas.width > 0 && canvas.height > 0) {
+                    const imgData = canvas.toDataURL('image/jpeg', 0.9);
+                    const imgHeight = (canvas.height * imgWidth) / canvas.width;
+                    
+                    pdf.addImage(imgData, 'JPEG', 0, 0, imgWidth, imgHeight);
+                    
+                    if (imgHeight > pageHeight) {
+                        let heightLeft = imgHeight - pageHeight;
+                        let p = -pageHeight;
+                        while(heightLeft > 0) {
+                             pdf.addPage();
+                             pdf.addImage(imgData, 'JPEG', 0, p, imgWidth, imgHeight);
+                             heightLeft -= pageHeight;
+                             p -= pageHeight;
+                        }
                     }
+                    canvas.width = 0;
+                    canvas.height = 0;
                 }
             } catch (e) { console.error("Report capture failed", e); }
         }
